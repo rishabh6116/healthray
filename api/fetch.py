@@ -1,5 +1,5 @@
 """Vercel serverless function: forwards the request to Healthray (avoids browser CORS)."""
-import json, urllib.request, urllib.parse, urllib.error
+import json, time, urllib.request, urllib.parse, urllib.error
 from http.server import BaseHTTPRequestHandler
 
 API = "https://node.healthray.com/api/v1/lab/get_lab_orders"
@@ -27,8 +27,17 @@ class handler(BaseHTTPRequestHandler):
             if order not in ("ASC", "DESC"):
                 order = "DESC"
 
-            page, out, seen, total_pages = 1, [], set(), None
-            while page <= 200:
+            # Single-page mode: the browser asks for one page per call so each call stays short
+            # (a long date range = many pages; doing them all in one call hits Vercel's time limit).
+            single = req.get("page")
+            if single:
+                page, out, seen, total_pages = int(single), [], set(), None
+                last = page
+            else:
+                page, out, seen, total_pages = 1, [], set(), None
+                last = 200
+            deadline = time.time() + 45  # stop before Vercel's 60s limit and return what we have
+            while page <= last:
                 q = {
                     "page": page,
                     "per_page": per,
@@ -51,7 +60,7 @@ class handler(BaseHTTPRequestHandler):
                         hdrs[str(k)] = str(v)
                 r = urllib.request.Request(url, headers=hdrs)
                 try:
-                    with urllib.request.urlopen(r, timeout=50) as resp:
+                    with urllib.request.urlopen(r, timeout=25) as resp:
                         body = json.loads(resp.read().decode("utf-8", "ignore"))
                 except urllib.error.HTTPError as e:
                     raw = e.read().decode("utf-8", "ignore")
@@ -72,8 +81,12 @@ class handler(BaseHTTPRequestHandler):
 
                 if isinstance(body.get("pages"), int):
                     total_pages = body["pages"]
+                if single:
+                    return self._send(200, json.dumps({"data": out, "pages": total_pages or page, "page": page}))
                 if not rows or (total_pages and page >= total_pages) or (not total_pages and len(rows) < per):
                     break
+                if time.time() > deadline:
+                    return self._send(200, json.dumps({"error": "Too many orders for one request. Pick a shorter date range."}))
                 page += 1
 
             self._send(200, json.dumps({"data": out, "pages": page}))

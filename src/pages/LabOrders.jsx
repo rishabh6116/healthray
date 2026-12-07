@@ -208,14 +208,50 @@ export default function LabOrders() {
     if (!range.start || !range.end) return err("Pick a start and end date.");
     setLoading(true); setStatus({ msg: "Fetching orders…", err: false });
     try {
-      const res = await fetch("/fetch", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: t.acc, headers: authHeaders(t), start: range.start, end: range.end, per_page: +pp || 50, order: ord }) });
-      const j = await res.json();
-      if (!res.ok || j.error) {
-        const m = j.error || "Server error: " + res.status;
+      const base = { token: t.acc, headers: authHeaders(t), start: range.start, end: range.end, per_page: +pp || 50, order: ord };
+      // One page per request: a long date range would otherwise run past the server time limit
+      // and come back as a plain-text error page instead of JSON.
+      const getPage = async (page) => {
+        let last = "";
+        for (let tryNo = 0; tryNo < 2; tryNo++) {
+          try {
+            const res = await fetch("/fetch", { method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...base, page }) });
+            const txt = await res.text();
+            let j;
+            try { j = JSON.parse(txt); } catch { last = `Server returned an error (HTTP ${res.status}) on page ${page}. Try a shorter date range.`; continue; }
+            if (!res.ok || j.error) return { error: j.error || "Server error: " + res.status };
+            return j;
+          } catch (e) { last = "Connection error: " + e.message; }
+        }
+        return { error: last };
+      };
+      const fail = (m) => {
         if (/\b(401|403)\b|expired|unauthori/i.test(m)) { requestAuth(); err(m + " Update your login tokens in the sidebar."); } else err(m);
-        return;
-      }
+      };
+
+      const first = await getPage(1);
+      if (first.error) return fail(first.error);
+      const total = first.pages || 1;
+      const byId = new Map();
+      const add = (arr) => (arr || []).forEach((o, i) => byId.set(o.id ?? `p${byId.size}_${i}`, o));
+      add(first.data);
+      const rest = []; for (let p = 2; p <= total; p++) rest.push(p);
+      let done = 1;
+      const worker = async () => {
+        while (rest.length) {
+          const p = rest.shift();
+          const r = await getPage(p);
+          if (r.error) throw new Error(r.error);
+          add(r.data); done++;
+          setStatus({ msg: `Fetching orders… page ${done}/${total}`, err: false });
+        }
+      };
+      try { await Promise.all([worker(), worker(), worker()]); }
+      catch (e) { return fail(e.message); }
+      const j = { data: [...byId.values()], pages: total };
+      if (ord === "ASC") j.data.sort((a, b) => new Date(a.order_date) - new Date(b.order_date));
+      else j.data.sort((a, b) => new Date(b.order_date) - new Date(a.order_date));
       const rows = j.data || [];
       setData(rows); setPages(j.pages || 1); clearAll();
       setStatus({ msg: `${rows.length} orders · ${j.pages} page(s)`, err: false });
