@@ -36,3 +36,48 @@ export const ssGet = (k) => {
 export const ssSet = (k, v) => {
   try { sessionStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; }
 };
+
+/* ---- discount detection ----
+   Healthray's order object may carry the discount under different key names, so we look for any
+   numeric field whose name contains "disc" (on the order, its payer_details/bill objects, or on each
+   test line). Percent fields are only used when no amount field is present. */
+const num = (v) => { const n = typeof v === "number" ? v : parseFloat(v); return Number.isFinite(n) ? n : 0; };
+const PCT = /percent|perc|pct|rate/i;
+const SKIP = /^(is_|can_|has_)|approv|_id$|type|reason|remark|mode|code|label|name|status|note/i;
+
+function scanDisc(obj, out) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
+  for (const [k, v] of Object.entries(obj)) {
+    if (!/disc/i.test(k) || SKIP.test(k)) continue;
+    if (v == null || typeof v === "object" || v === "") continue;
+    const n = num(v);
+    if (PCT.test(k)) out.pct = Math.max(out.pct, n); else out.amt += n;
+    out.keys.push(k);
+  }
+}
+
+const discCache = new WeakMap();
+export function discountInfo(o) {
+  if (!o || typeof o !== "object") return { amt: 0, keys: [] };
+  if (discCache.has(o)) return discCache.get(o);
+  const ord = { amt: 0, pct: 0, keys: [] };
+  scanDisc(o, ord);
+  scanDisc(o.payer_details, ord);
+  scanDisc(o.bill, ord);
+  scanDisc(o.billing, ord);
+  const lines = { amt: 0, pct: 0, keys: [] };
+  tests(o).forEach((t) => scanDisc(t, lines));
+  let amt = ord.amt > 0 ? ord.amt : lines.amt;
+  const gross = total(o);
+  if (!(amt > 0)) {
+    const pct = ord.pct || lines.pct;
+    if (pct > 0 && gross > 0) amt = Math.round((gross * pct) / 100 * 100) / 100;
+  }
+  amt = Math.min(Math.max(amt, 0), gross || amt);
+  const res = { amt, keys: [...new Set([...ord.keys, ...lines.keys])] };
+  discCache.set(o, res);
+  return res;
+}
+export const discount = (o) => discountInfo(o).amt;
+export const net = (o) => Math.max(total(o) - discount(o), 0);
+export const hasDiscKey = (o) => discountInfo(o).keys.length > 0;

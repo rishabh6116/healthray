@@ -3,7 +3,7 @@ import Shell from "../components/Shell.jsx";
 import DateRange from "../components/DateRange.jsx";
 import { Chevron } from "../components/Icons.jsx";
 import { getState, requestAuth, authHeaders } from "../lib/auth.js";
-import { money, ist, pname, tests, total, lbl, uniq, pretty, ssGet, ssSet } from "../lib/utils.js";
+import { money, ist, pname, tests, total, discount, net, lbl, uniq, pretty, ssGet, ssSet } from "../lib/utils.js";
 
 const SK = "labOrdersSession", SF = "labOrdersFilters";
 
@@ -15,6 +15,7 @@ const GROUPS = [
   { k: "test", t: "Test", open: 1, find: 1, get: (o) => uniq(tests(o).map((t) => t.billing_item?.name)) },
   { k: "tst", t: "Test status", get: (o) => uniq(tests(o).map((t) => t.status)) },
   { k: "staff", t: "Created by", get: (o) => [o.created_by?.user_name] },
+  { k: "disc", t: "Discount", open: 1, get: (o) => [discount(o) > 0 ? "Discount given" : "No discount"] },
   { k: "mode", t: "Payment mode", get: (o) => [o.payer_details?.payment_type || "Cash"] },
   { k: "type", t: "Order type", get: (o) => [(o.lab_order_type || "").toUpperCase()] },
   { k: "gen", t: "Gender", get: (o) => [o.case?.family_member?.gender || "Unknown"] },
@@ -73,7 +74,11 @@ function OrderCard({ o }) {
           ))}
         </tbody>
       </table></div>
-      <div className="of">{tests(o).length} test(s) · Total {money(total(o))}</div>
+      <div className="of">
+        {tests(o).length} test(s) · Total {money(total(o))}
+        {discount(o) > 0 && <> · <span className="disc">Discount −{money(discount(o))}</span> · <strong>Final {money(net(o))}</strong></>}
+      </div>
+      <details className="raw"><summary>Raw data (to check field names)</summary><pre>{JSON.stringify(o, null, 2)}</pre></details>
     </article>
   );
 }
@@ -81,7 +86,7 @@ function OrderCard({ o }) {
 function TableView({ rows }) {
   return (
     <div className="tbl tw" style={{ border: 0 }}><table>
-      <thead><tr><th>Order</th><th>Date</th><th>Patient</th><th>Doctor</th><th>Tests</th><th>Payment</th><th>Total</th></tr></thead>
+      <thead><tr><th>Order</th><th>Date</th><th>Patient</th><th>Doctor</th><th>Tests</th><th>Payment</th><th>Total</th><th>Discount</th><th>Final</th></tr></thead>
       <tbody>
         {rows.map((o) => (
           <tr key={o.id ?? o.lab_order_no}>
@@ -93,7 +98,9 @@ function TableView({ rows }) {
               <div className="sm">{tests(o).map((t) => t.billing_item?.name).filter(Boolean).slice(0, 2).join(", ")}{tests(o).length > 2 ? "…" : ""}</div></td>
             <td><span className={"bd " + (o.is_paid ? "paid" : "unpaid")}>{o.is_paid ? "Paid" : "Unpaid"}</span>
               <div className="sm">{o.payer_details?.payment_type || "Cash"}</div></td>
-            <td><strong>{money(total(o))}</strong></td>
+            <td>{money(total(o))}</td>
+            <td>{discount(o) > 0 ? <span className="disc">−{money(discount(o))}</span> : <span className="sm">—</span>}</td>
+            <td><strong>{money(net(o))}</strong></td>
           </tr>
         ))}
       </tbody>
@@ -262,12 +269,12 @@ export default function LabOrders() {
   };
 
   const exportCsv = () => {
-    const H = ["Order no", "Order date (IST)", "Status", "Order paid", "Order type", "Patient", "Case ID", "Mobile", "Doctor", "Test", "Category", "Price"];
+    const H = ["Order no", "Order date (IST)", "Status", "Order paid", "Order type", "Patient", "Case ID", "Mobile", "Doctor", "Test", "Category", "Price", "Order total", "Discount", "Final amount"];
     const qt = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`, rows = [];
     filtered.forEach((o) => {
       const p = o.patient || {}, c = o.case || {};
       const base = [o.lab_order_no, ist(o.order_date), o.status, o.is_paid ? "Yes" : "No", o.lab_order_type, pname(o), c.patient_case_id, p.mobile_no, o.doctor?.user_name];
-      (tests(o).length ? tests(o) : [{}]).forEach((t) => rows.push([...base, t.billing_item?.name, t.ipd_category?.category_name, t.price]));
+      (tests(o).length ? tests(o) : [{}]).forEach((t, i) => rows.push([...base, t.billing_item?.name, t.ipd_category?.category_name, t.price, i === 0 ? total(o) : "", i === 0 ? discount(o) : "", i === 0 ? net(o) : ""]));
     });
     const blob = new Blob(["\ufeff" + [H.map(qt).join(","), ...rows.map((r) => r.map(qt).join(","))].join("\n")], { type: "text/csv" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
@@ -289,11 +296,6 @@ export default function LabOrders() {
   const filterChips = [];
   GROUPS.forEach((g) => (sel[g.k] || []).forEach((v) => filterChips.push({ k: g.k, v, label: pretty(v) })));
   const amtOn = amt.min !== "" || amt.max !== "";
-  const printFilters = [
-    ...GROUPS.filter((g) => (sel[g.k] || []).length).map((g) => `${g.t}: ${sel[g.k].map(pretty).join(", ")}`),
-    ...(amtOn ? [`Amount: ₹${amt.min || 0} – ${amt.max || "max"}`] : []),
-    ...(q.trim() ? [`Search: ${q.trim()}`] : []),
-  ];
 
   const sum = (f) => filtered.reduce((s, o) => s + f(o), 0);
   const sideHeader = (
@@ -344,7 +346,6 @@ export default function LabOrders() {
         <div className="phead">
           <div className="ph1"><img src="/logo.png" alt="" /><h1>Lab Orders Report</h1>
             <div className="pm">{lbl(range.start)} – {lbl(range.end)}<br />{filtered.length} of {data.length} orders · {view === "card" ? "Detailed" : "Summary"} view<br />Generated {ist(new Date())}</div></div>
-          <div className="pf">{printFilters.length ? "Filters: " + printFilters.join("  ·  ") : "Filters: none (all fetched orders)"}</div>
         </div>
       )}
 
@@ -368,8 +369,10 @@ export default function LabOrders() {
         <Metric cls="rose" label="Total tests" icon={<path d="M22 12h-4l-3 9L9 3l-3 9H2" />}><Count to={sum((o) => tests(o).length)} /></Metric>
         <Metric cls="teal" label="Unpaid orders" icon={<><circle cx="12" cy="12" r="10" /><path d="M12 8v4M12 16h.01" /></>}><Count to={filtered.filter((o) => !o.is_paid).length} /></Metric>
         <Metric cls="amber" label="Total billed" icon={<path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3a4 4 0 0 0 0-8" />}><Count to={sum(total)} fmt={money} /></Metric>
-        <Metric cls="green" label="Paid amount" icon={<><circle cx="12" cy="12" r="10" /><path d="M8 12.5l3 3 5-6" /></>}><Count to={filtered.filter((o) => o.is_paid).reduce((s, o) => s + total(o), 0)} fmt={money} /></Metric>
-        <Metric cls="violet" label="Unpaid amount" icon={<path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3a4 4 0 0 0 0-8" />}><Count to={filtered.filter((o) => !o.is_paid).reduce((s, o) => s + total(o), 0)} fmt={money} /></Metric>
+        <Metric cls="green" label="Paid amount" icon={<><circle cx="12" cy="12" r="10" /><path d="M8 12.5l3 3 5-6" /></>}><Count to={filtered.filter((o) => o.is_paid).reduce((s, o) => s + net(o), 0)} fmt={money} /></Metric>
+        <Metric cls="violet" label="Unpaid amount" icon={<path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3a4 4 0 0 0 0-8" />}><Count to={filtered.filter((o) => !o.is_paid).reduce((s, o) => s + net(o), 0)} fmt={money} /></Metric>
+        <Metric cls="rose" label="Total discount" icon={<path d="M19 5L5 19M9 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM19 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0z" />}><Count to={sum(discount)} fmt={money} /></Metric>
+        <Metric cls="blue" label="Net payable" icon={<path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3a4 4 0 0 0 0-8" />}><Count to={sum(net)} fmt={money} /></Metric>
       </div>
 
       <div className="bar">

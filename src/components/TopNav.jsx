@@ -16,6 +16,10 @@ export default function TopNav() {
         <svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-12.5 7.3L3 20l1.3-5.3A8.5 8.5 0 1 1 21 11.5z" /></svg>
         Send Report
       </NavLink>
+      <NavLink to="/summary" className={({ isActive }) => (isActive ? "active" : "")}>
+        <svg viewBox="0 0 24 24"><path d="M3 3v18h18" /><path d="M7 15l4-5 3 3 5-7" /></svg>
+        Summary
+      </NavLink>
     </nav>
   );
 }
